@@ -13,6 +13,8 @@ modes
   kmeans  : K clusters fitted by k-means on data latents;
             s_k = gamma * within-cluster std (per dim) floored at s_min
   label   : one component per class (mu_c = class mean), same scale rule
+  shrunk  : (make_shrunk.py) mu_k = alpha * centroid_k, s_k = 1: overlapping unit-variance components,
+            interpolates gauss (alpha=0) and a fitted GMM (alpha=1); assignment still uses the centroids
 """
 import torch
 import torch.nn as nn
@@ -26,6 +28,8 @@ class LatentPrior(nn.Module):
         # p(k | class); row num_classes = unconditional marginal
         self.register_buffer("pk", torch.full((num_classes + 1, K), 1.0 / K))
         self.register_buffer("by_label", torch.tensor(False))
+        # shrunk ("variance-preserving") prior: mu holds alpha * centroid; assignment uses mu / shrink
+        self.register_buffer("shrink", torch.tensor(1.0))
         self.K, self.D, self.C = K, D, num_classes
 
     # ---------------- fitting ----------------
@@ -36,7 +40,7 @@ class LatentPrior(nn.Module):
             return y.clone()
         if self.K == 1:
             return torch.zeros(x.shape[0], dtype=torch.long, device=x.device)
-        mu = self.mu.detach().float()
+        mu = self.mu.detach().float() / float(self.shrink)
         m2 = (mu * mu).sum(1)
         out = []
         for i in range(0, x.shape[0], chunk):
