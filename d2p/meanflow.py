@@ -64,6 +64,8 @@ def meanflow_loss(model, prior, x, y, null_label, *, drop=0.1, w_cfg=1.0, kappa=
         loss = loss + alpha * transport - beta * ent + lam * nll
         prior.update_pk(k, y)
         info.update(transport=transport.detach(), mean_log_std=ent.detach())
+        if "log_a" in prior._parameters:  # learn_scale: log the scalar log(alpha) in the same column
+            info["mean_log_std"] = prior._parameters["log_a"].detach()
     return loss, info
 
 

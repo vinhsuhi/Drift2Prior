@@ -40,7 +40,10 @@ class LatentPrior(nn.Module):
             return y.clone()
         if self.K == 1:
             return torch.zeros(x.shape[0], dtype=torch.long, device=x.device)
-        mu = self.mu.detach().float() / float(self.shrink)
+        if "cent" in self._buffers:
+            mu = self._buffers["cent"].float()
+        else:
+            mu = self.mu.detach().float() / float(self.shrink)
         m2 = (mu * mu).sum(1)
         out = []
         for i in range(0, x.shape[0], chunk):
@@ -113,6 +116,20 @@ class LatentPrior(nn.Module):
         self.learnable = True
         return self
 
+    def make_learnable_scale(self):
+        """Learn ONE scalar alpha (log-parametrised) of a shrunk prior: mu_k = alpha * centroid_k, s_k fixed.
+        The gradient on alpha aggregates over all dims and samples (high SNR), unlike per-element means."""
+        cent = (self.mu / self.shrink).clone()
+        del self._buffers["mu"]
+        self.register_buffer("cent", cent)
+        self.log_a = nn.Parameter(self.shrink.clone().float().clamp(min=1e-4).log())
+        self.learnable = True
+        return self
+
+    @property
+    def alpha(self):
+        return self._parameters["log_a"].exp() if "log_a" in self._parameters else self.shrink
+
     def eff_log_std(self):
         ls = self._parameters["log_std"]
         if bool(self._buffers["fix_volume"]):
@@ -128,11 +145,15 @@ class LatentPrior(nn.Module):
             d = self.__dict__.get("_parameters", {})
             if "mu_p" in d:
                 return d["mu_p"] if name == "mu" else self.eff_log_std().exp()
+            if "log_a" in d and name == "mu":
+                return d["log_a"].exp() * self._buffers["cent"]
         return super().__getattr__(name)
 
     def entropy_reg(self):
         """mean log std over used components (diag-Gaussian log det / D)."""
-        return self.eff_log_std().mean() if self.is_learnable else torch.zeros(())
+        if not self.is_learnable or "log_std" not in self._parameters:
+            return torch.zeros(())
+        return self.eff_log_std().mean()
 
     def nll(self, x, k):
         """hard-EM negative log-likelihood of data under its assigned component, per dim (KL(p_data||q) anchor)."""

@@ -47,6 +47,8 @@ def load_prior(path, device, state=None):
     st = state if state is not None else d["state"]
     if "mu_p" in st:
         p.make_learnable()
+    elif "log_a" in st:
+        p.make_learnable_scale()
     p.load_state_dict(st, strict=False)
     return p.to(device)
 
@@ -81,6 +83,7 @@ def main():
     ap.add_argument("--prior_lr", type=float, default=1e-3)
     ap.add_argument("--lam", type=float, default=0.0, help="NLL anchor weight")
     ap.add_argument("--fix_volume", action="store_true")
+    ap.add_argument("--learn_scale", action="store_true", help="joint: learn only the scalar alpha of a shrunk prior")
     ap.add_argument("--prior_grad", default="sg", choices=["sg", "full", "none"])
     a = ap.parse_args()
 
@@ -98,7 +101,10 @@ def main():
     data = Latents(a.data)
     prior = load_prior(a.prior, dev)
     if a.joint and not prior.is_learnable:
-        prior.make_learnable(fix_volume=a.fix_volume)
+        if a.learn_scale:
+            prior.make_learnable_scale()
+        else:
+            prior.make_learnable(fix_volume=a.fix_volume)
     model = build(a.model, tscale=a.tscale).to(dev)
     ema = copy.deepcopy(model).eval().requires_grad_(False)
     groups = [dict(params=list(model.parameters()), lr=a.lr)]
@@ -148,7 +154,7 @@ def main():
                 p.grad.copy_(flat[o:o + n].view_as(p.grad))
                 o += n
         gn = torch.nn.utils.clip_grad_norm_(model.parameters(), 1e9)
-        if prior.is_learnable:
+        if prior.is_learnable and "log_std" in prior._parameters:
             with torch.no_grad():
                 prior.log_std.clamp_(min=-9.0)
         opt.step()
